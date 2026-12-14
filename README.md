@@ -48,9 +48,14 @@ GitHub Actions step:
 ```yaml
 - run: npx allure generate --config .github/allure/allurerc.mjs
   env:
-    GITHUB_TOKEN: ${{ github.token }}
-    ALLURE_PAGES_DIR: allure/pr-${{ github.event.pull_request.number }}
+    GITHUB_TOKEN: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}
+    ALLURE_PAGES_DIR: ${{ github.event.pull_request.head.repo.full_name == github.repository && format('allure/pr-{0}', github.event.pull_request.number) || '' }}
 ```
+
+In a `pull_request` workflow the token and the directory are provided only for pull requests from the same
+repository. On a fork pull request both variables are empty, so the plugin skips publication, prints one
+line with the reason and leaves the exit code unchanged. (A fork pull request only gets a read-only
+token, so passing it would make the push fail and turn the job red.)
 
 `GITHUB_REPOSITORY` is set by GitHub Actions and is used to find the repository and to build the report
 address. To comment on the pull request, `allure-framework/allure-action` can render the comment; point
@@ -75,16 +80,22 @@ variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and similar)
 
 ## Behavior
 
-- Publication is skipped, with one log line giving the reason, when `dir` is not set, when there is no
-  token, or when the output directory is missing, not a directory or empty. The exit code is not changed.
-  An existing published directory is never replaced by an empty one.
+- Publication is skipped, with one log line giving the reason, when `dir` is not set or when there is no
+  token. The exit code is not changed.
+- If publication was requested but the output directory is missing, not a directory, empty, or has no
+  `index.html` at its root or in an immediate subdirectory, nothing is published and this counts as a
+  failure: the reason is printed and the process exits with code 1. If the exit code is already non-zero,
+  the reason is printed as an informational line and the code is kept. An existing published directory is
+  never replaced by an empty or partial one.
 - Invalid options (unsafe `dir`, bad branch name, `keep` without a `pr-N` directory, unknown repository,
   malformed `remoteUrl` or `baseUrl`) print an error and the process exits with code 1.
 - If publication was requested and fails, the error is printed and the process exits with code 1. The
-  message names the `contents: write` permission when the remote refuses the push.
+  message lists both likely causes when the remote rejects the push: a token without `contents: write`, or
+  a ruleset or branch protection on the Pages branch.
 - Publication runs after `allure generate` has finished, including when `allure generate` itself ends
   with a non-zero code (for example a quality gate). The original non-zero code is kept.
-- In real-time mode (`allure run`, `allure watch`) nothing is published.
+- The plugin publishes whenever the report is generated outside real-time mode, including the final
+  report of `allure run`. It never publishes from real-time updates (`allure watch`).
 - If `start` is called more than once in a process, publication still happens once.
 - If the report has not changed since the last publication, no commit is made and this counts as success.
 
@@ -115,8 +126,8 @@ variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and similar)
   silently skipping publication.
 - GitHub Pages may serve the new report a few minutes after the push.
 - Allure history is not stored in the Pages branch.
-- The plugin cannot tell a fork pull request from a trusted one. Run fork pull requests without the
-  token, so that publication is skipped.
+- The plugin cannot tell a fork pull request from a trusted one. Provide the token and `dir` only for
+  same-repository pull requests, as in the workflow example, so that publication is skipped on forks.
 
 ## Permissions
 
