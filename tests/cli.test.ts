@@ -4,6 +4,7 @@ import { runCli, type CliDeps } from "../src/cli.js";
 import { PublishError } from "../src/publish.js";
 
 const TOKEN = "t0ken-secret";
+const USAGE_HINT = '[gh-pages] Run "allure-gh-pages --help" for usage.';
 
 let publish: ReturnType<typeof vi.fn>;
 let out: string[];
@@ -43,6 +44,12 @@ describe("runCli publish", () => {
   it("prints one success line", async () => {
     await runCli(["publish", "report", "--dir", "allure/pr-7"], deps);
     expect(out).toEqual(["Published /work/report to allure/pr-7 on gh-pages; pruned 0"]);
+  });
+
+  it("reports an unchanged branch without claiming a publication", async () => {
+    publish.mockResolvedValue({ changed: false, pruned: [] });
+    expect(await runCli(["publish", "report", "--dir", "allure/pr-7"], deps)).toBe(0);
+    expect(out).toEqual(["Nothing to publish: allure/pr-7 on gh-pages is already up to date"]);
   });
 
   it("passes branch, keep, repository and remote-url through", async () => {
@@ -87,7 +94,10 @@ describe("runCli publish", () => {
   ])("exits 2 without publishing for %j", async (argv, hint) => {
     expect(await runCli(argv, deps)).toBe(2);
     expect(publish).not.toHaveBeenCalled();
-    expect(err.join("\n")).toContain(hint);
+    expect(err).toHaveLength(2);
+    expect(err[0]).toMatch(/^\[gh-pages\] /);
+    expect(err[0]).toContain(hint);
+    expect(err[1]).toBe(USAGE_HINT);
   });
 
   it("exits 2 when GITHUB_TOKEN is absent", async () => {
@@ -97,7 +107,8 @@ describe("runCli publish", () => {
     });
     expect(code).toBe(2);
     expect(publish).not.toHaveBeenCalled();
-    expect(err.join("\n")).toContain("GITHUB_TOKEN");
+    expect(err[0]).toMatch(/^\[gh-pages\] .*GITHUB_TOKEN/);
+    expect(err[1]).toBe(USAGE_HINT);
   });
 
   it("exits 1 and prefixes the message when publishing fails", async () => {
@@ -106,10 +117,17 @@ describe("runCli publish", () => {
     expect(err.join("\n")).toMatch(/^\[gh-pages\] .*push rejected/m);
   });
 
-  it("never prints the token", async () => {
-    publish.mockRejectedValue(new Error("boom"));
+  it.each([
+    ["a plain Error", (m: string) => new Error(m)],
+    ["a PublishError", (m: string) => new PublishError(m)],
+  ])("redacts the token from %s", async (_name, make) => {
+    publish.mockRejectedValue(
+      make(`fatal: unable to access 'https://x-access-token:${TOKEN}@github.com/o/r.git/'`),
+    );
     expect(await runCli(["publish", "report", "--dir", "allure/pr-7"], deps)).toBe(1);
-    expect([...out, ...err].join("\n")).not.toContain(TOKEN);
+    const all = [...out, ...err].join("\n");
+    expect(all).not.toContain(TOKEN);
+    expect(all).toContain("x-access-token:***@github.com");
   });
 
   it("prints usage for --help and exits 0", async () => {
@@ -117,7 +135,7 @@ describe("runCli publish", () => {
     expect(out.join("\n")).toContain("allure-gh-pages publish <directory> --dir <destination>");
   });
 
-  it("only hands the three GitHub variables to option resolution", async () => {
+  it("builds the remote from GITHUB_SERVER_URL", async () => {
     await runCli(["publish", "report", "--dir", "allure/pr-7"], {
       ...deps,
       env: { ...deps.env, GITHUB_SERVER_URL: "https://ghe.example", UNRELATED: "x" },

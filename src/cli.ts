@@ -18,6 +18,8 @@ const EXIT_PUBLISH_FAILED = 1;
 const EXIT_USAGE = 2;
 const ENV_NAMES = ["GITHUB_TOKEN", "GITHUB_REPOSITORY", "GITHUB_SERVER_URL"] as const;
 
+const USAGE_HINT = 'Run "allure-gh-pages --help" for usage.';
+
 const USAGE = `Usage: allure-gh-pages publish <directory> --dir <destination> [options]
 
 Publishes <directory> to <destination> on a GitHub Pages branch.
@@ -42,9 +44,7 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
     return code;
   };
   const usageError = (message: string): number => {
-    const code = fail(EXIT_USAGE, message);
-    stderr(USAGE);
-    return code;
+    return fail(EXIT_USAGE, `${message}\n${USAGE_HINT}`);
   };
 
   let parsed;
@@ -63,7 +63,8 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
       },
     });
   } catch (error) {
-    return usageError(error instanceof Error ? error.message : String(error));
+    const message = error instanceof Error ? error.message : String(error);
+    return usageError(message.split("\n")[0] ?? message);
   }
 
   const { values, positionals } = parsed;
@@ -115,6 +116,10 @@ export async function runCli(argv: string[], deps: CliDeps = {}): Promise<number
   const { options } = resolved;
   try {
     const result = await publish(sourceDir, options);
+    if (!result.changed) {
+      stdout(`Nothing to publish: ${options.dir} on ${options.branch} is already up to date`);
+      return EXIT_OK;
+    }
     stdout(
       `Published ${sourceDir} to ${options.dir} on ${options.branch}; pruned ${result.pruned.length}`,
     );
