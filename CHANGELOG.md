@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.2.0](https://github.com/quokkify/allure-plugin-gh-pages/compare/v0.1.0...v0.2.0) (2026-12-14)
+
+<!-- project-toolkit:release-notes v2 -->
+**At a glance:** 2 new · 1 fixed
+
+### ✨ New
+
+- add a publish command for an existing directory
+- **cli:** publish an existing directory to GitHub Pages
+
+### 🐛 Fixed
+
+- redact the token, prefix every error line and report unchanged publishes
+
 ## 0.1.0 (2026-12-14)
 
 <!-- project-toolkit:release-notes v2 -->

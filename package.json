@@ -1,6 +1,6 @@
 {
   "name": "@quokkify/allure-plugin-gh-pages",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Allure Report 3 plugin that publishes the generated report to a GitHub Pages branch",
   "repository": {
     "type": "git",
