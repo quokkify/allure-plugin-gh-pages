@@ -1,0 +1,338 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { PublishOptions } from "../src/options.js";
+import { PublishError, publishDirectory } from "../src/publish.js";
+
+const TOKEN = "test-token-123";
+const BRANCH = "gh-pages";
+
+let root: string;
+let bare: string;
+let cleanEnv: NodeJS.ProcessEnv;
+
+function git(args: string[], cwd?: string): string {
+  return execFileSync("git", args, {
+    cwd,
+    env: cleanEnv,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function files(ref = `refs/heads/${BRANCH}`): string[] {
+  return git(["--git-dir", bare, "ls-tree", "-r", "--name-only", ref]).split("\n").filter(Boolean);
+}
+
+function show(file: string): string {
+  return git(["--git-dir", bare, "show", `refs/heads/${BRANCH}:${file}`]);
+}
+
+function commitCount(): number {
+  return Number(git(["--git-dir", bare, "rev-list", "--count", `refs/heads/${BRANCH}`]).trim());
+}
+
+function write(base: string, tree: Record<string, string>, mode?: number): void {
+  for (const [name, content] of Object.entries(tree)) {
+    const file = path.join(base, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, content);
+    if (mode !== undefined) chmodSync(file, mode);
+  }
+}
+
+function source(tree: Record<string, string>): string {
+  const dir = mkdtempSync(path.join(root, "src-"));
+  write(dir, tree);
+  return dir;
+}
+
+function seed(tree: Record<string, string>, mode?: number): void {
+  const work = mkdtempSync(path.join(root, "seed-"));
+  git(["init", "--quiet", "--initial-branch=seed"], work);
+  write(work, tree, mode);
+  git(["add", "--all"], work);
+  git(["commit", "--quiet", "-m", "seed"], work);
+  git(["push", "--quiet", "--", bare, `HEAD:refs/heads/${BRANCH}`], work);
+}
+
+function opts(dir: string, extra: Partial<PublishOptions> = {}): PublishOptions {
+  return {
+    dir,
+    branch: BRANCH,
+    keep: 0,
+    repository: "o/r",
+    remoteUrl: bare,
+    token: TOKEN,
+    reportUrl: `https://example.com/${dir}/`,
+    ...extra,
+  };
+}
+
+async function failure(promise: Promise<unknown>): Promise<PublishError> {
+  const error = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  expect(error).toBeInstanceOf(PublishError);
+  expect((error as PublishError).message).not.toContain(TOKEN);
+  return error as PublishError;
+}
+
+beforeEach(() => {
+  root = mkdtempSync(path.join(os.tmpdir(), "publish-test-"));
+  const config = path.join(root, "gitconfig");
+  writeFileSync(config, "");
+  cleanEnv = {
+    PATH: process.env.PATH,
+    HOME: root,
+    GIT_CONFIG_GLOBAL: config,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@example.com",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@example.com",
+  };
+  bare = path.join(root, "remote.git");
+  git(["init", "--quiet", "--bare", "--initial-branch=main", bare]);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("publishDirectory", () => {
+  it("creates the pages branch on the first publication", async () => {
+    const src = source({ "index.html": "one", "data/a.json": "{}" });
+    const result = await publishDirectory(src, opts("allure/pr-1"));
+    expect(result).toEqual({ changed: true, pruned: [] });
+    expect(files().sort()).toEqual([
+      ".nojekyll",
+      "allure/pr-1/data/a.json",
+      "allure/pr-1/index.html",
+    ]);
+    expect(show("allure/pr-1/index.html")).toBe("one");
+  });
+
+  it("replaces the destination directory entirely", async () => {
+    await publishDirectory(source({ "index.html": "one", "old.txt": "x" }), opts("allure/pr-1"));
+    await publishDirectory(source({ "index.html": "two" }), opts("allure/pr-1"));
+    expect(files()).toContain("allure/pr-1/index.html");
+    expect(files()).not.toContain("allure/pr-1/old.txt");
+    expect(show("allure/pr-1/index.html")).toBe("two");
+  });
+
+  it("leaves sibling and unrelated directories untouched", async () => {
+    seed({ "allure/main/index.html": "main", "docs/readme.md": "docs" });
+    await publishDirectory(source({ "index.html": "pr" }), opts("allure/pr-1"));
+    expect(show("allure/main/index.html")).toBe("main");
+    expect(show("docs/readme.md")).toBe("docs");
+    expect(show("allure/pr-1/index.html")).toBe("pr");
+  });
+
+  it("prunes old pr-N directories when keep is set", async () => {
+    const results = [];
+    for (const n of [1, 2, 3]) {
+      await new Promise((r) => setTimeout(r, 1100));
+      results.push(
+        await publishDirectory(
+          source({ "i.html": String(n) }),
+          opts(`allure/pr-${n}`, { keep: 2 }),
+        ),
+      );
+    }
+    expect(results[2]?.pruned).toEqual(["pr-1"]);
+    expect(
+      files()
+        .filter((f) => f.startsWith("allure/"))
+        .map((f) => f.split("/")[1]),
+    ).toEqual(["pr-2", "pr-3"]);
+  }, 20_000);
+
+  it("never prunes non pr-N siblings", async () => {
+    seed({ "allure/main/i.html": "m", "allure/pr-9/i.html": "9" });
+    const result = await publishDirectory(
+      source({ "i.html": "1" }),
+      opts("allure/pr-1", { keep: 1 }),
+    );
+    expect(result.pruned).toEqual(["pr-9"]);
+    expect(files()).toContain("allure/main/i.html");
+  });
+
+  it("returns changed: false and adds no commit when nothing changed", async () => {
+    const src = source({ "index.html": "one" });
+    await publishDirectory(src, opts("allure/pr-1"));
+    const before = commitCount();
+    expect(await publishDirectory(src, opts("allure/pr-1"))).toEqual({
+      changed: false,
+      pruned: [],
+    });
+    expect(commitCount()).toBe(before);
+  });
+
+  it("publishes two different dirs concurrently", async () => {
+    const [a, b] = [source({ "i.html": "a" }), source({ "i.html": "b" })];
+    await Promise.all([
+      publishDirectory(a, opts("allure/pr-1")),
+      publishDirectory(b, opts("allure/pr-2")),
+    ]);
+    expect(files()).toEqual(expect.arrayContaining(["allure/pr-1/i.html", "allure/pr-2/i.html"]));
+  }, 30_000);
+
+  it("publishes two different dirs concurrently onto an existing branch", async () => {
+    seed({ "docs/x.md": "x" });
+    const [a, b] = [source({ "i.html": "a" }), source({ "i.html": "b" })];
+    await Promise.all([
+      publishDirectory(a, opts("allure/pr-1")),
+      publishDirectory(b, opts("allure/pr-2")),
+    ]);
+    expect(files()).toEqual(
+      expect.arrayContaining(["allure/pr-1/i.html", "allure/pr-2/i.html", "docs/x.md"]),
+    );
+  }, 30_000);
+
+  it("throws PublishError for a missing remote", async () => {
+    const error = await failure(
+      publishDirectory(
+        source({ "i.html": "a" }),
+        opts("a/pr-1", { remoteUrl: path.join(root, "nope.git") }),
+      ),
+    );
+    expect(error.message).toMatch(/remote branch/i);
+  });
+
+  it("explains the missing permission when the remote rejects the push", async () => {
+    const hook = path.join(bare, "hooks", "pre-receive");
+    writeFileSync(hook, "#!/bin/sh\nexit 1\n");
+    chmodSync(hook, 0o755);
+    const error = await failure(publishDirectory(source({ "i.html": "a" }), opts("a/pr-1")));
+    expect(error.message).toContain("contents: write");
+  });
+
+  it("does not run hooks from the branch or from the global config", async () => {
+    const marker = path.join(root, "marker");
+    const hooksDir = path.join(root, "global-hooks");
+    mkdirSync(hooksDir);
+    for (const name of [
+      "pre-commit",
+      "post-commit",
+      "pre-push",
+      "post-checkout",
+      "reference-transaction",
+    ]) {
+      write(hooksDir, { [name]: `#!/bin/sh\ntouch '${marker}'\n` }, 0o755);
+    }
+    seed(
+      {
+        "pre-commit": `#!/bin/sh\ntouch '${marker}'\n`,
+        "hooks/pre-commit": `#!/bin/sh\ntouch '${marker}'\n`,
+      },
+      0o755,
+    );
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    vi.stubEnv("GIT_CONFIG_KEY_0", "core.hooksPath");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", hooksDir);
+
+    // control: the injected hooks really run for a plain git commit
+    const scratch = mkdtempSync(path.join(root, "scratch-"));
+    execFileSync("git", ["init", "--quiet"], {
+      cwd: scratch,
+      env: { ...cleanEnv, ...process.env, GIT_CONFIG_GLOBAL: cleanEnv.GIT_CONFIG_GLOBAL },
+    });
+    execFileSync("git", ["commit", "--quiet", "--allow-empty", "-m", "x"], {
+      cwd: scratch,
+      env: { ...cleanEnv, ...process.env, GIT_CONFIG_GLOBAL: cleanEnv.GIT_CONFIG_GLOBAL },
+    });
+    expect(existsSync(marker)).toBe(true);
+    rmSync(marker);
+
+    await publishDirectory(source({ "i.html": "a" }), opts("a/pr-1"));
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("commits as the github-actions bot with the deploy message", async () => {
+    await publishDirectory(source({ "i.html": "a" }), opts("allure/pr-1"));
+    const log = git([
+      "--git-dir",
+      bare,
+      "log",
+      "-1",
+      "--format=%an <%ae>|%cn <%ce>|%s",
+      `refs/heads/${BRANCH}`,
+    ]).trim();
+    const bot = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>";
+    expect(log).toBe(`${bot}|${bot}|docs(pages): deploy allure/pr-1`);
+  });
+
+  it("ignores user git config such as commit.gpgsign", async () => {
+    const config = path.join(root, "hostile-config");
+    writeFileSync(
+      config,
+      "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent\n[core]\n\thooksPath = /nonexistent\n",
+    );
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    vi.stubEnv("HOME", root);
+    const result = await publishDirectory(source({ "i.html": "a" }), opts("a/pr-1"));
+    expect(result.changed).toBe(true);
+  });
+
+  it("rejects a missing, empty or non-absolute source", async () => {
+    await failure(publishDirectory(path.join(root, "missing"), opts("a/pr-1")));
+    await failure(publishDirectory(source({}), opts("a/pr-1")));
+    await failure(publishDirectory("relative/dir", opts("a/pr-1")));
+  });
+
+  it("rejects symlinks in the source and names the path", async () => {
+    const src = source({ "i.html": "a" });
+    execFileSync("ln", ["-s", "/etc", path.join(src, "link")]);
+    const error = await failure(publishDirectory(src, opts("a/pr-1")));
+    expect(error.message).toContain("link");
+    expect(() => git(["--git-dir", bare, "rev-parse", `refs/heads/${BRANCH}`])).toThrow();
+  });
+
+  it("refuses to write through a symlink committed in the pages branch", async () => {
+    const outside = path.join(root, "outside");
+    mkdirSync(outside);
+    const work = mkdtempSync(path.join(root, "seed-"));
+    git(["init", "--quiet", "--initial-branch=seed"], work);
+    execFileSync("ln", ["-s", outside, path.join(work, "allure")]);
+    git(["add", "--all"], work);
+    git(["commit", "--quiet", "-m", "seed"], work);
+    git(["push", "--quiet", "--", bare, `HEAD:refs/heads/${BRANCH}`], work);
+    await failure(publishDirectory(source({ "i.html": "a" }), opts("allure/pr-1")));
+    expect(existsSync(path.join(outside, "pr-1"))).toBe(false);
+  });
+
+  it.each(["../escape", "a/../../escape", "/abs", "a/.git/x"])(
+    "rejects unsafe dir %s",
+    async (dir) => {
+      await failure(publishDirectory(source({ "i.html": "a" }), opts(dir)));
+    },
+  );
+
+  it("removes its temp directory on success and on failure", async () => {
+    const tmpRoot = mkdtempSync(path.join(root, "tmp-"));
+    vi.stubEnv("TMPDIR", tmpRoot);
+    await publishDirectory(source({ "i.html": "a" }), opts("a/pr-1"));
+    await failure(
+      publishDirectory(
+        source({ "i.html": "a" }),
+        opts("a/pr-2", { remoteUrl: path.join(root, "nope.git") }),
+      ),
+    );
+    expect(execFileSync("ls", [tmpRoot], { encoding: "utf8" })).toBe("");
+  });
+
+  it("redacts the token from git output", async () => {
+    const hook = path.join(bare, "hooks", "pre-receive");
+    writeFileSync(hook, `#!/bin/sh\necho "denied for ${TOKEN}" >&2\nexit 1\n`);
+    chmodSync(hook, 0o755);
+    const error = await failure(publishDirectory(source({ "i.html": "a" }), opts("a/pr-1")));
+    expect(error.message).toContain("***");
+  });
+});
