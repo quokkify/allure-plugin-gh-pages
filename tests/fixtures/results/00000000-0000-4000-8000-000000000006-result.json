@@ -1,0 +1,16 @@
+{
+  "uuid": "00000000-0000-4000-8000-000000000006",
+  "historyId": "history-6",
+  "name": "settings save",
+  "fullName": "example.Suite.settings_save",
+  "status": "passed",
+  "stage": "finished",
+  "start": 1700000005000,
+  "stop": 1700000005500,
+  "labels": [
+    {
+      "name": "suite",
+      "value": "ExampleSuite"
+    }
+  ]
+}

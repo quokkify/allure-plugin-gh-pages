@@ -1,0 +1,19 @@
+{
+  "uuid": "00000000-0000-4000-8000-000000000005",
+  "historyId": "history-5",
+  "name": "checkout totals",
+  "fullName": "example.Suite.checkout_totals",
+  "status": "failed",
+  "stage": "finished",
+  "start": 1700000004000,
+  "stop": 1700000004500,
+  "labels": [
+    {
+      "name": "suite",
+      "value": "ExampleSuite"
+    }
+  ],
+  "statusDetails": {
+    "message": "expected total 10 but was 12"
+  }
+}

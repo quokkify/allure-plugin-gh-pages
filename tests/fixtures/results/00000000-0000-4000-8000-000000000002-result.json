@@ -1,0 +1,16 @@
+{
+  "uuid": "00000000-0000-4000-8000-000000000002",
+  "historyId": "history-2",
+  "name": "logout works",
+  "fullName": "example.Suite.logout_works",
+  "status": "passed",
+  "stage": "finished",
+  "start": 1700000001000,
+  "stop": 1700000001500,
+  "labels": [
+    {
+      "name": "suite",
+      "value": "ExampleSuite"
+    }
+  ]
+}
