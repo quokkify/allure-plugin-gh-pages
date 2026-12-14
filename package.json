@@ -19,6 +19,9 @@
       "default": "./dist/index.js"
     }
   },
+  "bin": {
+    "allure-gh-pages": "dist/bin.js"
+  },
   "files": [
     "dist"
   ],
@@ -47,6 +50,11 @@
   },
   "peerDependencies": {
     "@allurereport/plugin-api": ">=3.34.1"
+  },
+  "peerDependenciesMeta": {
+    "@allurereport/plugin-api": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@allurereport/plugin-api": "3.34.1",
