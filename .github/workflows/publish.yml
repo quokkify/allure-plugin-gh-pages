@@ -129,6 +129,7 @@ jobs:
       - name: Publish
         run: |
           set -euo pipefail
-          set -- package-out/*.tgz
+          # The leading ./ matters: npm reads a bare dir/file.tgz as a GitHub owner/repo shorthand.
+          set -- ./package-out/*.tgz
           [ "$#" -eq 1 ] || { echo "::error::Expected one tarball, found $#"; exit 1; }
           npm publish "$1" --ignore-scripts
