@@ -335,4 +335,87 @@ describe("publishDirectory", () => {
     const error = await failure(publishDirectory(source({ "i.html": "a" }), opts("a/pr-1")));
     expect(error.message).toContain("***");
   });
+
+  it("ignores the config of the repository it runs inside", async () => {
+    const scratch = mkdtempSync(path.join(root, "caller-"));
+    git(["init", "--quiet"], scratch);
+    git(["config", `url.${path.join(root, "missing.git")}.insteadOf`, bare], scratch);
+    // control: the caller's config really breaks a plain ls-remote
+    expect(() => git(["ls-remote", "--", bare], scratch)).toThrow();
+
+    const cwd = process.cwd();
+    process.chdir(scratch);
+    try {
+      const result = await publishDirectory(source({ "i.html": "a" }), opts("a/pr-1"));
+      expect(result.changed).toBe(true);
+    } finally {
+      process.chdir(cwd);
+    }
+    expect(files()).toContain("a/pr-1/i.html");
+  });
+});
+
+// A pre-receive hook in the bare remote moves the branch to a sibling commit
+// (parent: the current tip) right before git updates the ref, which forces a
+// lease failure at the receiving side.
+function installMover(opts: { once: boolean; file: string; content: string }): string {
+  const counter = path.join(root, "hook-count");
+  const script = `#!/bin/sh
+unset GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
+n=$(cat '${counter}' 2>/dev/null || echo 0)
+n=$((n + 1))
+echo $n > '${counter}'
+${opts.once ? '[ "$n" -gt 1 ] && exit 0' : ""}
+export GIT_AUTHOR_NAME=h GIT_AUTHOR_EMAIL=h@example.com GIT_COMMITTER_NAME=h GIT_COMMITTER_EMAIL=h@example.com
+REF=refs/heads/${BRANCH}
+tip=$(git rev-parse -q --verify $REF || true)
+export GIT_INDEX_FILE="$(mktemp -u)"
+[ -n "$tip" ] && git read-tree "$tip"
+blob=$(printf '%s' "${opts.content}" | git hash-object -w --stdin)
+git update-index --add --cacheinfo 100644,$blob,"${opts.file}"
+tree=$(git write-tree)
+commit=$(echo sibling | git commit-tree $tree \${tip:+-p $tip})
+git update-ref $REF $commit
+rm -f "$GIT_INDEX_FILE"
+`;
+  const hook = path.join(bare, "hooks", "pre-receive");
+  writeFileSync(hook, script);
+  chmodSync(hook, 0o755);
+  return counter;
+}
+
+function hookRuns(counter: string): number {
+  return Number(execFileSync("cat", [counter], { encoding: "utf8" }));
+}
+
+describe("publishDirectory retry path", () => {
+  it("rebases onto a branch that moved during the push and succeeds", async () => {
+    seed({ "docs/x.md": "x" });
+    const counter = installMover({ once: true, file: "other/y.txt", content: "y" });
+    const result = await publishDirectory(source({ "i.html": "a" }), opts("allure/pr-1"));
+    expect(result.changed).toBe(true);
+    expect(hookRuns(counter)).toBe(2);
+    expect(files()).toEqual(
+      expect.arrayContaining(["docs/x.md", "other/y.txt", "allure/pr-1/i.html"]),
+    );
+  });
+
+  it("fails after three attempts when the branch keeps moving", async () => {
+    seed({ "docs/x.md": "x" });
+    const counter = installMover({ once: false, file: "other/y.txt", content: "y" });
+    const error = await failure(publishDirectory(source({ "i.html": "a" }), opts("allure/pr-1")));
+    expect(error.message).toMatch(/after 3 /);
+    expect(hookRuns(counter)).toBe(3);
+    expect(files()).not.toContain("allure/pr-1/i.html");
+  });
+
+  it("reports a conflict with a concurrent change to the same directory and pushes nothing", async () => {
+    seed({ "allure/pr-1/i.html": "base" });
+    installMover({ once: true, file: "allure/pr-1/i.html", content: "theirs" });
+    const error = await failure(
+      publishDirectory(source({ "i.html": "ours" }), opts("allure/pr-1")),
+    );
+    expect(error.message).toMatch(/conflict/i);
+    expect(show("allure/pr-1/i.html")).toBe("theirs");
+  });
 });

@@ -66,7 +66,7 @@ function redact(ctx: Ctx, text: string): string {
   return clean.length > MAX_DETAIL_LENGTH ? `${clean.slice(0, MAX_DETAIL_LENGTH)}...` : clean;
 }
 
-function exec(ctx: Ctx, args: string[], cwd?: string): Promise<Outcome> {
+function exec(ctx: Ctx, args: string[], cwd: string): Promise<Outcome> {
   return new Promise((resolve, reject) => {
     execFile(
       "git",
@@ -82,7 +82,7 @@ function exec(ctx: Ctx, args: string[], cwd?: string): Promise<Outcome> {
   });
 }
 
-async function git(ctx: Ctx, what: string, args: string[], cwd?: string): Promise<string> {
+async function git(ctx: Ctx, what: string, args: string[], cwd: string): Promise<string> {
   const result = await exec(ctx, args, cwd);
   if (result.code !== 0) {
     throw new PublishError(`${what} failed: ${redact(ctx, result.stderr || result.stdout)}`);
@@ -146,9 +146,19 @@ async function placeDirectory(repo: string, dir: string, source: string): Promis
   return dest;
 }
 
-async function lsRemote(ctx: Ctx, url: string, branch: string): Promise<string | undefined> {
+async function lsRemote(
+  ctx: Ctx,
+  repo: string,
+  url: string,
+  branch: string,
+): Promise<string | undefined> {
   const ref = `refs/heads/${branch}`;
-  const out = await git(ctx, "Reading the remote branch", ["ls-remote", "--heads", "--", url, ref]);
+  const out = await git(
+    ctx,
+    "Reading the remote branch",
+    ["ls-remote", "--heads", "--", url, ref],
+    repo,
+  );
   for (const line of out.split("\n")) {
     const [sha, name] = line.split("\t");
     if (name === ref && sha) return sha;
@@ -185,7 +195,7 @@ async function integrate(
   url: string,
   branch: string,
 ): Promise<string | undefined> {
-  const tip = await lsRemote(ctx, url, branch);
+  const tip = await lsRemote(ctx, repo, url, branch);
   if (tip === undefined) return undefined;
   const tracking = `refs/remotes/origin/${branch}`;
   await git(
@@ -271,14 +281,12 @@ async function publishFrom(
   const ctx: Ctx = { env, token: options.token };
   const { remoteUrl, branch, dir } = options;
 
-  await git(ctx, "git init", [
-    "init",
-    "--quiet",
-    "--template=",
-    `--initial-branch=${branch}`,
-    "--",
-    repo,
-  ]);
+  await git(
+    ctx,
+    "git init",
+    ["init", "--quiet", "--template=", `--initial-branch=${branch}`, "--", repo],
+    tmp,
+  );
   for (const [key, value] of [
     ["core.hooksPath", hooks],
     ["commit.gpgsign", "false"],
@@ -289,7 +297,7 @@ async function publishFrom(
     await git(ctx, "git config", ["config", key, value], repo);
   }
 
-  const remoteTip = await lsRemote(ctx, remoteUrl, branch);
+  const remoteTip = await lsRemote(ctx, repo, remoteUrl, branch);
   if (remoteTip !== undefined) {
     const tracking = `refs/remotes/origin/${branch}`;
     await git(
