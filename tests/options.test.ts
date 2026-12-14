@@ -110,4 +110,56 @@ describe("resolveOptions", () => {
       options: { remoteUrl: "https://ghe.example.com/quokkify/q4j.git" },
     });
   });
+
+  it.each([{ dir: "allure/main" }, { dir: "allure/main", keep: 0 }])("accepts %j", (raw) =>
+    expect(resolveOptions(raw, env)).toMatchObject({ kind: "publish" }),
+  );
+
+  it.each(["pr-1x", "xpr-1", "pr-"])("rejects keep with dir basename %s", (name) =>
+    expect(() => resolveOptions({ dir: `allure/${name}`, keep: 5 }, env)).toThrow(OptionsError),
+  );
+
+  it("skips when GITHUB_TOKEN is empty", () =>
+    expect(
+      resolveOptions({ dir: "a/pr-1" }, { GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "" }),
+    ).toMatchObject({ kind: "skip" }));
+
+  it("strips a trailing slash from GITHUB_SERVER_URL", () =>
+    expect(
+      resolveOptions({ dir: "a/pr-1" }, { ...env, GITHUB_SERVER_URL: "https://ghe.example.com/" }),
+    ).toMatchObject({ options: { remoteUrl: "https://ghe.example.com/quokkify/q4j.git" } }));
+
+  it.each(["a b/pr-1", "a#b/pr-1", "-x/pr-1", ".GIT/x", "a//b", "a\\b", "a:b"])(
+    "rejects dir %j by allow-list",
+    (dir) => expect(() => resolveOptions({ dir }, env)).toThrow(OptionsError),
+  );
+
+  it("quotes the raw dir in the error", () =>
+    expect(() => resolveOptions({ dir: "./a b/" }, env)).toThrow(/"\.\/a b\/"/));
+
+  it.each(["../..", "./x", "o/..", "o", "o/r/x", "o r/x"])("rejects repository %j", (repository) =>
+    expect(() => resolveOptions({ dir: "a/pr-1", repository }, env)).toThrow(OptionsError),
+  );
+
+  it.each(["https://u:p@example.com/o/r.git", "http://tok@example.com/o/r.git", "--upload-pack=x"])(
+    "rejects remoteUrl %j",
+    (remoteUrl) =>
+      expect(() => resolveOptions({ dir: "a/pr-1", remoteUrl }, env)).toThrow(OptionsError),
+  );
+
+  it("allows a local path as remoteUrl", () =>
+    expect(resolveOptions({ dir: "a/pr-1", remoteUrl: "/tmp/x/remote.git" }, env)).toMatchObject({
+      options: { remoteUrl: "/tmp/x/remote.git" },
+    }));
+
+  it.each(["example.com/docs", "/docs", "ftp://example.com", "javascript:alert(1)", "https://"])(
+    "rejects baseUrl %j",
+    (baseUrl) =>
+      expect(() => resolveOptions({ dir: "a/pr-1", baseUrl }, env)).toThrow(OptionsError),
+  );
+
+  it("throws for a non-string token when the env has none", () =>
+    expect(() =>
+      resolveOptions({ dir: "a/pr-1", token: 42 }, { GITHUB_REPOSITORY: "o/r" }),
+    ).toThrow(OptionsError));
 });
