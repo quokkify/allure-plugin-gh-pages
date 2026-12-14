@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -175,23 +175,81 @@ describe("GhPagesPlugin beforeExit", () => {
     expect(failing.proc.exitCode).toBe(3);
   });
 
-  it.each([
+  const outputCases: [string, () => void][] = [
     ["missing", () => rmSync(output, { recursive: true })],
     ["empty", () => rmSync(path.join(output, "index.html"))],
     ["not a directory", () => (rmSync(output, { recursive: true }), writeFileSync(output, "x"))],
-  ])("skips publication when the output directory is %s", async (_name, arrange) => {
-    const { plugin, proc, publish, info, error } = setup();
-    proc.exitCode = 2;
+    [
+      "without any index.html",
+      () => renameSync(path.join(output, "index.html"), path.join(output, "other.html")),
+    ],
+    [
+      "without index.html in a nested subdirectory only",
+      () => {
+        rmSync(path.join(output, "index.html"));
+        mkdirSync(path.join(output, "a", "b"), { recursive: true });
+        writeFileSync(path.join(output, "a", "b", "index.html"), "x");
+      },
+    ],
+  ];
+
+  it.each(outputCases)(
+    "fails with exit code 1 and one error line when the output directory is %s and the code is 0",
+    async (_name, arrange) => {
+      const { plugin, proc, publish, info, error } = setup();
+      proc.exitCode = 0;
+      await plugin.start(context());
+      arrange();
+      proc.emit("beforeExit");
+      await settle();
+      proc.emit("exit");
+      expect(publish).not.toHaveBeenCalled();
+      expect(error).toHaveLength(1);
+      expect(error[0]).toMatch(/^\[gh-pages\] .*output/);
+      expect(info).toEqual([]);
+      expect(proc.exitCode).toBe(1);
+    },
+  );
+
+  it.each(outputCases)(
+    "only logs one informational line and keeps a non-zero exit code when the output directory is %s",
+    async (_name, arrange) => {
+      const { plugin, proc, publish, info, error } = setup();
+      proc.exitCode = 3;
+      await plugin.start(context());
+      arrange();
+      proc.emit("beforeExit");
+      await settle();
+      proc.emit("exit");
+      expect(publish).not.toHaveBeenCalled();
+      expect(info).toHaveLength(1);
+      expect(info[0]).toMatch(/^\[gh-pages\] .*output/);
+      expect(error).toEqual([]);
+      expect(proc.exitCode).toBe(3);
+    },
+  );
+
+  it("fails with exit code 1 when the exit code is undefined and the output is missing", async () => {
+    const { plugin, proc, publish } = setup();
     await plugin.start(context());
-    arrange();
+    rmSync(output, { recursive: true });
     proc.emit("beforeExit");
     await settle();
-    proc.emit("exit");
     expect(publish).not.toHaveBeenCalled();
-    expect(info).toHaveLength(1);
-    expect(info[0]).toMatch(/^\[gh-pages\] .*output/);
+    expect(proc.exitCode).toBe(1);
+  });
+
+  it("publishes when index.html is only in an immediate subdirectory", async () => {
+    const { plugin, proc, publish, error } = setup();
+    await plugin.start(context());
+    rmSync(path.join(output, "index.html"));
+    mkdirSync(path.join(output, "awesome"));
+    writeFileSync(path.join(output, "awesome", "index.html"), "x");
+    proc.emit("beforeExit");
+    await settle();
+    expect(publish).toHaveBeenCalledTimes(1);
     expect(error).toEqual([]);
-    expect(proc.exitCode).toBe(2);
+    expect(proc.exitCode).toBeUndefined();
   });
 });
 

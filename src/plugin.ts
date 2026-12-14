@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import path from "node:path";
 
 import type { Plugin, PluginContext } from "@allurereport/plugin-api";
 
@@ -23,6 +24,7 @@ export interface PluginDeps {
 }
 
 const PREFIX = "[gh-pages]";
+const INDEX = "index.html";
 
 const consoleLogger: PluginLogger = {
   info: (message) => void process.stdout.write(`${message}\n`),
@@ -81,7 +83,11 @@ export class GhPagesPlugin implements Plugin {
     try {
       const problem = await outputProblem(output);
       if (problem !== undefined) {
-        this.logger.info(`${PREFIX} publication skipped: ${problem}`);
+        if (this.exitCodeIsFailure()) {
+          this.logger.info(`${PREFIX} publication skipped: ${problem}`);
+        } else {
+          this.fail(`publication failed: ${problem}`);
+        }
         return;
       }
       await this.publish(output, options);
@@ -106,9 +112,13 @@ export class GhPagesPlugin implements Plugin {
     this.markFailed();
   }
 
-  private markFailed(): void {
+  private exitCodeIsFailure(): boolean {
     const code = this.proc.exitCode;
-    if (code === undefined || code === null || code === 0) this.proc.exitCode = 1;
+    return !(code === undefined || code === null || code === 0);
+  }
+
+  private markFailed(): void {
+    if (!this.exitCodeIsFailure()) this.proc.exitCode = 1;
   }
 }
 
@@ -116,6 +126,12 @@ async function outputProblem(output: string): Promise<string | undefined> {
   const stat = await fs.stat(output).catch(() => undefined);
   if (!stat) return `report output directory does not exist: ${output}`;
   if (!stat.isDirectory()) return `report output is not a directory: ${output}`;
-  if ((await fs.readdir(output)).length === 0) return `report output directory is empty: ${output}`;
-  return undefined;
+  const entries = await fs.readdir(output, { withFileTypes: true });
+  if (entries.length === 0) return `report output directory is empty: ${output}`;
+  for (const entry of entries) {
+    const candidate = entry.isDirectory() ? path.join(output, entry.name, INDEX) : undefined;
+    if (entry.name === INDEX && entry.isFile()) return undefined;
+    if (candidate && (await fs.stat(candidate).catch(() => undefined))?.isFile()) return undefined;
+  }
+  return `report output has no index.html at its root or in a subdirectory: ${output}`;
 }

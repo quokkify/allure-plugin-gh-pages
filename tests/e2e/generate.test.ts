@@ -50,12 +50,13 @@ function branchExists(): boolean {
   return git(["--git-dir", bare, "for-each-ref", "refs/heads/gh-pages"]).length > 0;
 }
 
-function writeConfig(pluginOptions: Record<string, unknown>): void {
+function writeConfig(pluginOptions: Record<string, unknown>, withReportPlugin = true): void {
+  const reportPlugin = withReportPlugin ? `awesome: { options: { singleFile: false } },` : "";
   const config = `export default {
   name: "E2E report",
   output: "./out",
   plugins: {
-    awesome: { options: { singleFile: false } },
+    ${reportPlugin}
     "gh-pages": {
       import: ${JSON.stringify(PLUGIN_ENTRY)},
       options: ${JSON.stringify(pluginOptions)},
@@ -131,6 +132,14 @@ describe("allure generate with the gh-pages plugin", () => {
     const run = generate();
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("[gh-pages]");
+    expect(branchExists()).toBe(false);
+  });
+
+  it("exits 1 and publishes nothing when no plugin produced a report", () => {
+    writeConfig({ dir: "allure/pr-1", remoteUrl: bare }, false);
+    const run = generate();
+    expect(run.status, run.stdout + run.stderr).toBe(1);
+    expect(run.stderr).toMatch(/\[gh-pages\] publication failed: .*output/);
     expect(branchExists()).toBe(false);
   });
 
