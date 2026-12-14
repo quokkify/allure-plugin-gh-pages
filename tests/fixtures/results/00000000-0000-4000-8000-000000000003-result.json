@@ -1,0 +1,16 @@
+{
+  "uuid": "00000000-0000-4000-8000-000000000003",
+  "historyId": "history-3",
+  "name": "profile loads",
+  "fullName": "example.Suite.profile_loads",
+  "status": "passed",
+  "stage": "finished",
+  "start": 1700000002000,
+  "stop": 1700000002500,
+  "labels": [
+    {
+      "name": "suite",
+      "value": "ExampleSuite"
+    }
+  ]
+}

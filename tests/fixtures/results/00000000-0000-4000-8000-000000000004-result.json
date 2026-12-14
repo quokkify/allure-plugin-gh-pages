@@ -1,0 +1,16 @@
+{
+  "uuid": "00000000-0000-4000-8000-000000000004",
+  "historyId": "history-4",
+  "name": "search finds items",
+  "fullName": "example.Suite.search_finds_items",
+  "status": "passed",
+  "stage": "finished",
+  "start": 1700000003000,
+  "stop": 1700000003500,
+  "labels": [
+    {
+      "name": "suite",
+      "value": "ExampleSuite"
+    }
+  ]
+}
