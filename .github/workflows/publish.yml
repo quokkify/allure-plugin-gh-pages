@@ -3,7 +3,8 @@ name: Publish
 # Publishes the released version to npm through trusted publishing (OIDC): no npm token is stored.
 # Release Please creates the tag with the workflow token, and events raised by that token start no
 # workflow, so this one runs after every Release Please run and publishes only when the version in
-# package.json has a release tag and is not on npm yet.
+# package.json has a release tag and is not on npm yet. The publishing job runs no repository
+# code: it uploads the tarball that the unprivileged job built and tested.
 
 on:
   workflow_run:
@@ -20,7 +21,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  # Builds and tests the release without any publishing right: dependency install scripts and
+  # tests run here, so this job must never hold the OIDC permission.
+  package:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
@@ -28,16 +31,15 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Trusted publishing needs npm 11.5.1 or newer, which Node.js 24 ships.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
       - name: Decide whether this version needs publishing
         id: plan
         env:
@@ -81,11 +83,52 @@ jobs:
         with:
           ref: refs/tags/${{ steps.plan.outputs.tag }}
           persist-credentials: false
-      - name: Install, test and publish
+      - name: Install, test and pack
         if: steps.plan.outputs.publish == 'true'
         run: |
           set -euo pipefail
-          npm --version
           npm ci
           npm test
-          npm publish
+          mkdir -p package-out
+          npm pack --pack-destination package-out
+      - name: Upload the package
+        if: steps.plan.outputs.publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-package
+          path: package-out/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Holds the OIDC permission and runs no repository code: it only uploads the packed tarball.
+  publish:
+    needs: package
+    if: needs.package.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Require npm 11.5.1 or newer for trusted publishing
+        run: |
+          node -e '
+            const [major, minor, patch] = process.argv[1].split(".").map(Number);
+            const ok = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
+            if (!ok) {
+              console.error("::error::npm " + process.argv[1] + " is older than 11.5.1");
+              process.exit(1);
+            }
+          ' "$(npm --version)"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-package
+          path: package-out
+      - name: Publish
+        run: |
+          set -euo pipefail
+          set -- package-out/*.tgz
+          [ "$#" -eq 1 ] || { echo "::error::Expected one tarball, found $#"; exit 1; }
+          npm publish "$1" --ignore-scripts
