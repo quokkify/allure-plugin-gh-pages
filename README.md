@@ -105,19 +105,28 @@ There is no token option: the token is read only from `GITHUB_TOKEN`. The comman
 Exit codes:
 
 - `0`: published, or nothing changed since the last publication.
-- `1`: publication failed (for example the push was rejected or the remote does not exist).
+- `1`: publication failed: the push was rejected, the remote does not exist, the source directory does not
+  exist or is empty, or it contains a symbolic link, a special file or a `.git` entry.
 - `2`: invalid arguments, an invalid option value, `GITHUB_TOKEN` not set, or `--dir` not set.
 
-Every error line starts with `[gh-pages] `. On success the command prints one line,
-`Published <directory> to <dir> on <branch>; pruned <N>`. The token is not printed.
+Every error line starts with `[gh-pages] `. With exit code 2 the command prints the reason and a hint to run
+`allure-gh-pages --help`; the full usage text is printed only for `--help`. On success the command prints one
+line, `Published <directory> to <dir> on <branch>; pruned <N>`; when the branch already has the same content it
+prints `Nothing to publish: <dir> on <branch> is already up to date` instead. The token is not printed: it is
+replaced with `***` in error messages.
 
-GitHub Actions step:
+Install the package as a pinned dev dependency first, then run the installed binary:
 
 ```yaml
-- run: npx allure-gh-pages publish allure-report --dir "allure/pr-${{ github.event.pull_request.number }}" --keep 20
+- run: npm ci
+- run: npx --no-install allure-gh-pages publish allure-report --dir "allure/pr-${{ github.event.pull_request.number }}" --keep 20
   env:
     GITHUB_TOKEN: ${{ github.token }}
 ```
+
+Never run a bare `npx allure-gh-pages` without the package installed: the command name is not the package
+name, so `npx` would download an unrelated unscoped package called `allure-gh-pages` from the registry and run
+it with your token in its environment. `--no-install` makes `npx` fail instead.
 
 Differences from the plugin:
 
