@@ -1,12 +1,21 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { PublishOptions } from "../src/options.js";
-import { PublishError, publishDirectory } from "../src/publish.js";
+import { PublishError, gitFailureMessage, gitTimeoutMs, publishDirectory } from "../src/publish.js";
 
 const TOKEN = "test-token-123";
 const BRANCH = "gh-pages";
@@ -212,6 +221,7 @@ describe("publishDirectory", () => {
     chmodSync(hook, 0o755);
     const error = await failure(publishDirectory(source({ "i.html": "a" }), opts("a/pr-1")));
     expect(error.message).toContain("contents: write");
+    expect(error.message).toMatch(/ruleset|branch protection/i);
   });
 
   it("does not run hooks from the branch or from the global config", async () => {
@@ -306,6 +316,65 @@ describe("publishDirectory", () => {
     git(["push", "--quiet", "--", bare, `HEAD:refs/heads/${BRANCH}`], work);
     await failure(publishDirectory(source({ "i.html": "a" }), opts("allure/pr-1")));
     expect(existsSync(path.join(outside, "pr-1"))).toBe(false);
+  });
+
+  it("regression guard: does not create a file outside the clone through a .nojekyll symlink in the pages branch", async () => {
+    const outside = path.join(root, "outside", "created-by-plugin");
+    mkdirSync(path.dirname(outside));
+    const work = mkdtempSync(path.join(root, "seed-"));
+    git(["init", "--quiet", "--initial-branch=seed"], work);
+    symlinkSync(outside, path.join(work, ".nojekyll"));
+    git(["add", "--all"], work);
+    git(["commit", "--quiet", "-m", "seed"], work);
+    git(["push", "--quiet", "--", bare, `HEAD:refs/heads/${BRANCH}`], work);
+
+    await publishDirectory(source({ "i.html": "a" }), opts("allure/pr-1"));
+
+    expect(existsSync(outside)).toBe(false);
+    const entry = git(["--git-dir", bare, "ls-tree", `refs/heads/${BRANCH}`, "--", ".nojekyll"]);
+    expect(entry).toMatch(/^100644 blob /);
+  });
+
+  it("regression guard: replaces a .nojekyll symlink that points at a directory", async () => {
+    const outside = path.join(root, "outside-dir");
+    mkdirSync(outside);
+    const work = mkdtempSync(path.join(root, "seed-"));
+    git(["init", "--quiet", "--initial-branch=seed"], work);
+    symlinkSync(outside, path.join(work, ".nojekyll"));
+    git(["add", "--all"], work);
+    git(["commit", "--quiet", "-m", "seed"], work);
+    git(["push", "--quiet", "--", bare, `HEAD:refs/heads/${BRANCH}`], work);
+
+    await publishDirectory(source({ "i.html": "a" }), opts("allure/pr-1"));
+
+    expect(readdirSync(outside)).toEqual([]);
+    expect(git(["--git-dir", bare, "ls-tree", `refs/heads/${BRANCH}`, "--", ".nojekyll"])).toMatch(
+      /^100644 blob /,
+    );
+  });
+
+  it("does not read git files from the real HOME of the parent process", async () => {
+    const outerHome = path.join(root, "outer-home");
+    write(outerHome, { ".config/git/attributes": "* text\n" });
+    const crlf = "a\r\nb\r\n";
+
+    // control: the attributes file really rewrites line endings for a plain git add
+    const scratch = mkdtempSync(path.join(root, "scratch-"));
+    const plainEnv = { ...cleanEnv, HOME: outerHome };
+    execFileSync("git", ["init", "--quiet"], { cwd: scratch, env: plainEnv });
+    write(scratch, { "f.txt": crlf });
+    execFileSync("git", ["add", "f.txt"], { cwd: scratch, env: plainEnv });
+    const staged = execFileSync("git", ["cat-file", "blob", ":f.txt"], {
+      cwd: scratch,
+      env: plainEnv,
+      encoding: "utf8",
+    });
+    expect(staged).toBe("a\nb\n");
+
+    vi.stubEnv("HOME", outerHome);
+    vi.stubEnv("XDG_CONFIG_HOME", path.join(outerHome, ".config"));
+    await publishDirectory(source({ "f.txt": crlf }), opts("a/pr-1"));
+    expect(show("a/pr-1/f.txt")).toBe(crlf);
   });
 
   it.each(["../escape", "a/../../escape", "/abs", "a/.git/x"])(
@@ -417,5 +486,32 @@ describe("publishDirectory retry path", () => {
     );
     expect(error.message).toMatch(/conflict/i);
     expect(show("allure/pr-1/i.html")).toBe("theirs");
+  });
+});
+
+describe("git timeouts", () => {
+  it("uses the long timeout for network commands and the short one for local ones", () => {
+    for (const command of ["clone", "fetch", "push", "ls-remote"]) {
+      expect(gitTimeoutMs(command)).toBe(600_000);
+    }
+    for (const command of ["rev-parse", "add", "commit", "config", "log"]) {
+      expect(gitTimeoutMs(command)).toBe(120_000);
+    }
+  });
+
+  it("names the operation and the limit when git is killed by the timeout", () => {
+    const killed = Object.assign(new Error("Command failed"), { killed: true });
+    expect(gitFailureMessage(["fetch", "--quiet", "--", "u"], killed)).toBe(
+      "git fetch timed out after 600 seconds",
+    );
+    expect(gitFailureMessage(["rev-parse", "--verify", "x"], killed)).toBe(
+      "git rev-parse timed out after 120 seconds",
+    );
+  });
+
+  it("keeps the generic message when git could not be started", () => {
+    expect(gitFailureMessage(["fetch"], new Error("spawn git ENOENT"))).toBe(
+      "git could not be run: spawn git ENOENT",
+    );
   });
 });

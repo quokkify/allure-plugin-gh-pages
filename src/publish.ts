@@ -23,11 +23,12 @@ const BOT_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com";
 const TOKEN_ENV = "ALLURE_GH_PAGES_TOKEN";
 const PUSH_ATTEMPTS = 3;
 const GIT_TIMEOUT_MS = 120_000;
+const GIT_NETWORK_TIMEOUT_MS = 600_000;
+const NETWORK_COMMANDS = new Set(["clone", "fetch", "push", "ls-remote"]);
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 const MAX_DETAIL_LENGTH = 1000;
 const INHERITED_ENV = [
   "PATH",
-  "HOME",
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "ALL_PROXY",
@@ -42,6 +43,7 @@ const INHERITED_ENV = [
   "GIT_SSL_CAPATH",
   "CURL_CA_BUNDLE",
 ];
+// HOME and XDG_CONFIG_HOME are pointed into the temporary directory so user-level git files are not read.
 const PERMISSION_DENIED = /\b403\b|permission[^\n]*denied|remote:[^\n]*denied|hook declined/i;
 const ASKPASS_SCRIPT = `#!/bin/sh
 case "$1" in
@@ -66,17 +68,36 @@ function redact(ctx: Ctx, text: string): string {
   return clean.length > MAX_DETAIL_LENGTH ? `${clean.slice(0, MAX_DETAIL_LENGTH)}...` : clean;
 }
 
+export function gitTimeoutMs(command: string | undefined): number {
+  return command !== undefined && NETWORK_COMMANDS.has(command)
+    ? GIT_NETWORK_TIMEOUT_MS
+    : GIT_TIMEOUT_MS;
+}
+
+export function gitFailureMessage(args: string[], error: Error & { killed?: boolean }): string {
+  if (error.killed === true) {
+    return `git ${args[0]} timed out after ${gitTimeoutMs(args[0]) / 1000} seconds`;
+  }
+  return `git could not be run: ${error.message}`;
+}
+
 function exec(ctx: Ctx, args: string[], cwd: string): Promise<Outcome> {
   return new Promise((resolve, reject) => {
     execFile(
       "git",
       args,
-      { cwd, env: ctx.env, encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER },
+      {
+        cwd,
+        env: ctx.env,
+        encoding: "utf8",
+        timeout: gitTimeoutMs(args[0]),
+        maxBuffer: GIT_MAX_BUFFER,
+      },
       (error, stdout, stderr) => {
         if (!error) return resolve({ code: 0, stdout, stderr });
         const code = (error as NodeJS.ErrnoException).code;
         if (typeof code === "number") return resolve({ code, stdout, stderr });
-        reject(new PublishError(`git could not be run: ${redact(ctx, error.message)}`));
+        reject(new PublishError(redact(ctx, gitFailureMessage(args, error))));
       },
     );
   });
@@ -144,6 +165,18 @@ async function placeDirectory(repo: string, dir: string, source: string): Promis
   }
   await fs.cp(source, dest, { recursive: true });
   return dest;
+}
+
+async function ensureNojekyll(repo: string): Promise<void> {
+  const file = path.join(repo, ".nojekyll");
+  const stat = await fs.lstat(file).catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT") return undefined;
+    throw e;
+  });
+  if (stat?.isFile()) return;
+  // A symlink or directory from the pages branch is replaced, never written through.
+  if (stat) await fs.rm(file, { recursive: true, force: true });
+  await fs.writeFile(file, "", { flag: "wx" });
 }
 
 async function lsRemote(
@@ -240,7 +273,8 @@ async function push(ctx: Ctx, repo: string, options: PublishOptions): Promise<vo
     detail = redact(ctx, result.stderr || result.stdout);
     if (PERMISSION_DENIED.test(detail)) {
       throw new PublishError(
-        `The remote refused the push to ${branch}: the token needs the "contents: write" permission. Git said: ${detail}`,
+        `The remote rejected the push to ${branch}. Likely causes: the token lacks the "contents: write" permission, ` +
+          `or a ruleset or branch protection on ${branch} blocks the push. Git said: ${detail}`,
       );
     }
   }
@@ -257,11 +291,13 @@ async function publishFrom(
   const askpass = path.join(tmp, "askpass.sh");
   const gitConfig = path.join(tmp, "gitconfig");
   const hooks = path.join(tmp, "hooks");
+  const home = path.join(tmp, "home");
   const repo = path.join(tmp, "repo");
   await fs.writeFile(askpass, ASKPASS_SCRIPT);
   await fs.chmod(askpass, 0o700);
   await fs.writeFile(gitConfig, "");
   await fs.mkdir(hooks);
+  await fs.mkdir(home);
 
   const env: NodeJS.ProcessEnv = {};
   for (const name of INHERITED_ENV) {
@@ -269,6 +305,8 @@ async function publishFrom(
     if (value !== undefined) env[name] = value;
   }
   Object.assign(env, {
+    HOME: home,
+    XDG_CONFIG_HOME: path.join(home, ".config"),
     GIT_TERMINAL_PROMPT: "0",
     GIT_ASKPASS: askpass,
     GIT_CONFIG_NOSYSTEM: "1",
@@ -317,7 +355,7 @@ async function publishFrom(
   const realRepo = await fs.realpath(repo);
   await placeDirectory(realRepo, dir, sourceDir);
   const pruned = await prune(ctx, realRepo, dir, options.keep);
-  await fs.writeFile(path.join(realRepo, ".nojekyll"), "", { flag: "a" });
+  await ensureNojekyll(realRepo);
 
   await git(ctx, "git add", ["add", "--all", "--force", "--", "."], realRepo);
   if ((await exec(ctx, ["diff", "--cached", "--quiet"], realRepo)).code === 0) {
