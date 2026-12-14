@@ -35,6 +35,13 @@ describe("resolveOptions", () => {
     expect(result.kind === "skip" && result.reason).toMatch(/token/i);
   });
 
+  it.each([42, "/abs", ".."])("skips on missing token before validating dir %j", (dir) =>
+    expect(resolveOptions({ dir }, { GITHUB_REPOSITORY: "o/r" })).toMatchObject({ kind: "skip" }),
+  );
+
+  it("throws for a non-string dir when a token is present", () =>
+    expect(() => resolveOptions({ dir: 42 }, env)).toThrow(OptionsError));
+
   it("names dir in the skip reason", () => {
     const result = resolveOptions({}, env);
     expect(result.kind === "skip" && result.reason).toMatch(/dir/);

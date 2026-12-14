@@ -24,6 +24,10 @@ const BRANCH_PATTERN = /^[A-Za-z0-9._/-]+$/;
 const REPOSITORY_PATTERN = /^([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)$/;
 const PR_DIR_PATTERN = /^pr-\d+$/;
 
+function isUnset(value: unknown): boolean {
+  return value === undefined || value === null || value === "";
+}
+
 function str(value: unknown, name: string): string | undefined {
   if (value === undefined || value === null || value === "") return undefined;
   if (typeof value !== "string") throw new OptionsError(`Option "${name}" must be a string`);
@@ -70,12 +74,15 @@ function parseKeep(value: unknown): number {
 }
 
 export function resolveOptions(raw: Record<string, unknown>, env: NodeJS.ProcessEnv): Resolved {
-  const rawDir = str(raw.dir, "dir");
-  if (rawDir === undefined) return { kind: "skip", reason: 'option "dir" is not set' };
-
-  const token = str(raw.token, "token") ?? str(env.GITHUB_TOKEN, "GITHUB_TOKEN");
-  if (token === undefined) {
+  if (isUnset(raw.dir)) return { kind: "skip", reason: 'option "dir" is not set' };
+  if (isUnset(raw.token) && isUnset(env.GITHUB_TOKEN)) {
     return { kind: "skip", reason: "no token: set the token option or GITHUB_TOKEN" };
+  }
+
+  const rawDir = str(raw.dir, "dir");
+  const token = str(raw.token, "token") ?? str(env.GITHUB_TOKEN, "GITHUB_TOKEN");
+  if (rawDir === undefined || token === undefined) {
+    throw new OptionsError("Unreachable: dir and token were checked as set");
   }
 
   const dir = normalizeDir(rawDir);
