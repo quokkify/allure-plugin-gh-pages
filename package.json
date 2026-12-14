@@ -2,6 +2,14 @@
   "name": "@quokkify/allure-plugin-gh-pages",
   "version": "0.1.0",
   "description": "Allure Report 3 plugin that publishes the generated report to a GitHub Pages branch",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/quokkify/allure-plugin-gh-pages.git"
+  },
+  "bugs": {
+    "url": "https://github.com/quokkify/allure-plugin-gh-pages/issues"
+  },
+  "homepage": "https://github.com/quokkify/allure-plugin-gh-pages#readme",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -14,8 +22,12 @@
   "files": [
     "dist"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "tsc",
+    "prepack": "npm run build",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "lint": "eslint src",
@@ -24,7 +36,8 @@
   },
   "keywords": [
     "allure",
-    "allure-plugin",
+    "allure-report",
+    "plugin",
     "github-pages"
   ],
   "author": "quokkify",
@@ -38,7 +51,7 @@
   "devDependencies": {
     "@allurereport/plugin-api": "3.34.1",
     "@eslint/js": "10.0.1",
-    "@types/node": "24.19.2",
+    "@types/node": "22.20.8",
     "allure": "3.34.1",
     "eslint": "10.13.0",
     "eslint-config-prettier": "10.1.8",
