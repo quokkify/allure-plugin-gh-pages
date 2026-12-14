@@ -1,0 +1,49 @@
+{
+  "name": "@quokkify/allure-plugin-gh-pages",
+  "version": "0.1.0",
+  "description": "Allure Report 3 plugin that publishes the generated report to a GitHub Pages branch",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "vitest run",
+    "lint": "eslint src",
+    "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\""
+  },
+  "keywords": [
+    "allure",
+    "allure-plugin",
+    "github-pages"
+  ],
+  "author": "quokkify",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "peerDependencies": {
+    "@allurereport/plugin-api": ">=3.34.1"
+  },
+  "devDependencies": {
+    "@allurereport/plugin-api": "3.34.1",
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.2",
+    "allure": "3.34.1",
+    "eslint": "10.13.0",
+    "eslint-config-prettier": "10.1.8",
+    "prettier": "3.9.10",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.71.2",
+    "vitest": "5.0.5"
+  }
+}

@@ -1,0 +1,106 @@
+import { describe, expect, it } from "vitest";
+
+import { OptionsError, resolveOptions } from "../src/options.js";
+
+const env = { GITHUB_REPOSITORY: "quokkify/q4j", GITHUB_TOKEN: "t" };
+
+describe("resolveOptions", () => {
+  it("applies defaults", () => {
+    expect(resolveOptions({ dir: "allure/pr-42" }, env)).toEqual({
+      kind: "publish",
+      options: {
+        dir: "allure/pr-42",
+        branch: "gh-pages",
+        keep: 0,
+        repository: "quokkify/q4j",
+        remoteUrl: "https://github.com/quokkify/q4j.git",
+        token: "t",
+        reportUrl: "https://quokkify.github.io/q4j/allure/pr-42/",
+      },
+    });
+  });
+
+  it.each(["allure/pr-42/", "./allure/pr-42"])("normalizes %s", (dir) => {
+    expect(resolveOptions({ dir }, env)).toMatchObject({ options: { dir: "allure/pr-42" } });
+  });
+
+  it("skips without dir", () => expect(resolveOptions({}, env)).toMatchObject({ kind: "skip" }));
+
+  it("skips with empty dir", () =>
+    expect(resolveOptions({ dir: "" }, env)).toMatchObject({ kind: "skip" }));
+
+  it("skips without token and names it in the reason", () => {
+    const result = resolveOptions({ dir: "a/pr-1" }, { GITHUB_REPOSITORY: "o/r" });
+    expect(result).toMatchObject({ kind: "skip" });
+    expect(result.kind === "skip" && result.reason).toMatch(/token/i);
+  });
+
+  it("names dir in the skip reason", () => {
+    const result = resolveOptions({}, env);
+    expect(result.kind === "skip" && result.reason).toMatch(/dir/);
+  });
+
+  it.each(["/abs", "..", "a/../b", "a/.git/b", ".git", "a\nb"])("rejects dir %j", (dir) =>
+    expect(() => resolveOptions({ dir }, env)).toThrow(OptionsError),
+  );
+
+  it.each([".", "./", "./."])("rejects dir %j that normalizes to empty or dot", (dir) =>
+    expect(() => resolveOptions({ dir }, env)).toThrow(OptionsError),
+  );
+
+  it.each(["-x", "a..b", "a@{b", "a b", "a/", "a/."])("rejects branch %j", (branch) =>
+    expect(() => resolveOptions({ dir: "a/pr-1", branch }, env)).toThrow(OptionsError),
+  );
+
+  it("accepts a nested branch name", () =>
+    expect(resolveOptions({ dir: "a/pr-1", branch: "docs/gh-pages.v2" }, env)).toMatchObject({
+      options: { branch: "docs/gh-pages.v2" },
+    }));
+
+  it("rejects keep without pr-N basename", () =>
+    expect(() => resolveOptions({ dir: "allure/main", keep: 5 }, env)).toThrow(OptionsError));
+
+  it("accepts keep with pr-N basename", () =>
+    expect(resolveOptions({ dir: "allure/pr-7", keep: 5 }, env)).toMatchObject({
+      options: { keep: 5 },
+    }));
+
+  it.each([-1, 1.5, "x"])("rejects keep %j", (keep) =>
+    expect(() => resolveOptions({ dir: "a/pr-1", keep }, env)).toThrow(OptionsError),
+  );
+
+  it("requires repository when publishing", () =>
+    expect(() => resolveOptions({ dir: "a/pr-1" }, { GITHUB_TOKEN: "t" })).toThrow(OptionsError));
+
+  it("strips trailing slashes from an explicit baseUrl", () => {
+    const result = resolveOptions({ dir: "a/pr-1", baseUrl: "https://example.com/docs//" }, env);
+    expect(result).toMatchObject({
+      options: { reportUrl: "https://example.com/docs/a/pr-1/" },
+    });
+  });
+
+  it("lets raw options override env for token, repository and remoteUrl", () => {
+    const result = resolveOptions(
+      { dir: "a/pr-1", token: "raw", repository: "o/r", remoteUrl: "https://example.com/x.git" },
+      env,
+    );
+    expect(result).toMatchObject({
+      options: {
+        token: "raw",
+        repository: "o/r",
+        remoteUrl: "https://example.com/x.git",
+        reportUrl: "https://o.github.io/r/a/pr-1/",
+      },
+    });
+  });
+
+  it("derives remoteUrl from GITHUB_SERVER_URL", () => {
+    const result = resolveOptions(
+      { dir: "a/pr-1" },
+      { ...env, GITHUB_SERVER_URL: "https://ghe.example.com" },
+    );
+    expect(result).toMatchObject({
+      options: { remoteUrl: "https://ghe.example.com/quokkify/q4j.git" },
+    });
+  });
+});
