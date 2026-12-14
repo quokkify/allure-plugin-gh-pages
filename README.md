@@ -78,6 +78,63 @@ its `remote-href` input at the published address
 Environment variables read: `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, `GITHUB_SERVER_URL`. Proxy and CA
 variables (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE` and similar) are passed on to `git`.
 
+## Publishing a directory without Allure
+
+The package also installs an `allure-gh-pages` command that publishes an existing directory to the
+Pages branch, with the same isolated clone, token handling and retention as the plugin. It does not need
+Allure and does not load the plugin API.
+
+```sh
+allure-gh-pages publish <directory> --dir <destination> [--branch <name>] [--keep <n>] [--repository <owner/repo>] [--remote-url <url>]
+```
+
+`<directory>` is resolved against the current working directory of the process.
+
+| Option         | Default                               | Meaning |
+| -------------- | ------------------------------------- | ------- |
+| `--dir`        | none, required                        | Destination directory in the branch, validated like the `dir` option. |
+| `--branch`     | `gh-pages`                            | Pages branch. |
+| `--keep`       | `0`                                   | Same as the `keep` option: only digits are accepted, and a value above `0` requires `--dir` to end in `pr-N`. |
+| `--repository` | `GITHUB_REPOSITORY`                   | `owner/repo` to push to. |
+| `--remote-url` | `$GITHUB_SERVER_URL/<repository>.git` | Remote to push to; same restrictions as the `remoteUrl` option. |
+| `--help`       |                                       | Print usage and exit with code 0. |
+
+There is no token option: the token is read only from `GITHUB_TOKEN`. The command also reads
+`GITHUB_REPOSITORY` and `GITHUB_SERVER_URL`; other variables are not passed to option resolution.
+
+Exit codes:
+
+- `0`: published, or nothing changed since the last publication.
+- `1`: publication failed: the push was rejected, the remote does not exist, the source directory does not
+  exist or is empty, or it contains a symbolic link, a special file or a `.git` entry.
+- `2`: invalid arguments, an invalid option value, `GITHUB_TOKEN` not set, or `--dir` not set.
+
+Every error line starts with `[gh-pages] `. With exit code 2 the command prints the reason and a hint to run
+`allure-gh-pages --help`; the full usage text is printed only for `--help`. On success the command prints one
+line, `Published <directory> to <dir> on <branch>; pruned <N>`; when the branch already has the same content it
+prints `Nothing to publish: <dir> on <branch> is already up to date` instead. The token is not printed: it is
+replaced with `***` in error messages.
+
+Install the package as a pinned dev dependency first, then run the installed binary:
+
+```yaml
+- run: npm ci
+- run: npx --no-install allure-gh-pages publish allure-report --dir "allure/pr-${{ github.event.pull_request.number }}" --keep 20
+  env:
+    GITHUB_TOKEN: ${{ github.token }}
+```
+
+Never run a bare `npx allure-gh-pages` without the package installed: the command name is not the package
+name, so `npx` would download an unrelated unscoped package called `allure-gh-pages` from the registry and run
+it with your token in its environment. `--no-install` makes `npx` fail instead.
+
+Differences from the plugin:
+
+- The plugin skips quietly when `dir` or the token is missing. The command never skips: a missing token or
+  `--dir` is an error with exit code 2.
+- The plugin refuses to publish an output directory without `index.html`. The command publishes any
+  non-empty directory of regular files and directories.
+
 ## Behavior
 
 - Publication is skipped, with one log line giving the reason, when `dir` is not set or when there is no
