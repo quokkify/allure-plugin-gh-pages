@@ -198,9 +198,11 @@ Pull requests target `dev` and are squash-merged. `main` holds the last release 
 release pull requests. A maintainer cuts a release by running the `Release` workflow on `dev`: it
 creates `release/X.Y.Z` with the new `CHANGELOG.md` section and opens the pull request `Release X.Y.Z`
 into `main`. Merging it with a merge commit tags `vX.Y.Z`, creates the GitHub Release, and merges the
-release back into `dev`. The `Publish` workflow then publishes that version to npm, taking the version
-from the tag: the release does not change the version in `package.json`. See
-[docs/ci-kit.md](docs/ci-kit.md#releasing) for the details.
+release back into `dev`. Publishing the GitHub Release starts the `Publish` workflow, which publishes
+that version to npm. The version comes from the tag; the release does not change the version in
+`package.json`. If the `Publish` run failed or was skipped, run `Publish` from `main`: it publishes the
+release at the tip of `main` unless that version is already on npm. See
+[docs/ci-kit.md](docs/ci-kit.md#releasing) for the rest of the flow.
 
 ## License
 
