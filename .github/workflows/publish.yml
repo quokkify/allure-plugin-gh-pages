@@ -4,18 +4,17 @@ name: Publish
 # the trusted publisher to this file name, and it checks the top-level workflow, so this stays a
 # workflow of its own instead of being called from the Release workflow.
 #
-# It runs after every Release run on main and publishes the commit that run released: the merge
-# commit of a release pull request, which the Release workflow tags vX.Y.Z and turns into a GitHub
-# Release. A manual run publishes the release at the tip of main. The version comes from that tag
-# and is written into package.json and package-lock.json before packing; a version that is already
-# on npm is skipped. The publishing job runs no repository code: it uploads the tarball that the
+# It runs when the Release workflow publishes the GitHub Release vX.Y.Z of a release merge on main.
+# A release run uses this file from the tagged commit and runs with that commit and tag, so npm's
+# provenance names the released commit. A manual run on main publishes the release at the tip of
+# main. The version comes from the tag and is written into package.json and package-lock.json
+# before packing. A version that is already on npm is skipped, and a version older than npm's
+# latest is refused. The publishing job runs no repository code: it uploads the tarball that the
 # unprivileged job built and tested.
 
 on:
-  workflow_run:
-    workflows: ["Release"]
-    types: [completed]
-    branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -27,16 +26,11 @@ concurrency:
 
 jobs:
   # Builds and tests the release without any publishing right: dependency install scripts and
-  # tests run here, so this job must never hold the OIDC permission. A workflow_run run uses this
-  # file from the default branch (dev), so the released commit comes from the triggering run.
+  # tests run here, so this job must never hold the OIDC permission.
   package:
     if: >-
-      (github.event_name == 'workflow_dispatch' &&
-      (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')) ||
-      (github.event_name == 'workflow_run' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_branch == 'main' &&
-      github.event.workflow_run.head_repository.full_name == github.repository)
+      (github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -45,27 +39,9 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       version: ${{ steps.plan.outputs.version }}
     steps:
-      - name: Find the released commit
-        id: commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          EVENT: ${{ github.event_name }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: |
-          set -euo pipefail
-          if [ "${EVENT}" = "workflow_run" ]; then
-            sha="${HEAD_SHA}"
-          else
-            sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/heads/main" --jq .sha)"
-          fi
-          if ! printf '%s' "${sha}" | grep -Eq '^[0-9a-f]{40}$'; then
-            echo "::error::Could not resolve the released commit (got '${sha}')."
-            exit 1
-          fi
-          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ steps.commit.outputs.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -75,9 +51,18 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          SHA: ${{ steps.commit.outputs.sha }}
+          SHA: ${{ github.sha }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
+          if ! printf '%s' "${SHA}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::Unexpected commit '${SHA}'."
+            exit 1
+          fi
+          if [ -n "${EVENT_TAG}" ] && ! printf '%s' "${EVENT_TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Release tag ${EVENT_TAG} is not vX.Y.Z: only release tags are published."
+            exit 1
+          fi
           if ! git merge-base --is-ancestor "${SHA}" origin/main; then
             echo "::error::${SHA} is not on main: only released commits are published."
             exit 1
@@ -85,6 +70,10 @@ jobs:
 
           tags="$(git tag --points-at "${SHA}" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
           if [ -z "${tags}" ]; then
+            if [ -n "${EVENT_TAG}" ]; then
+              echo "::error::${EVENT_TAG} does not point at ${SHA}."
+              exit 1
+            fi
             echo "No release tag vX.Y.Z on ${SHA}: nothing to publish."
             echo "publish=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -94,11 +83,15 @@ jobs:
             exit 1
           fi
           tag="${tags}"
+          if [ -n "${EVENT_TAG}" ] && [ "${tag}" != "${EVENT_TAG}" ]; then
+            echo "::error::${SHA} carries ${tag}, not the released tag ${EVENT_TAG}."
+            exit 1
+          fi
           version="${tag#v}"
 
-          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq .draft > release.out 2> release.err; then
-            if [ "$(cat release.out)" != "false" ]; then
-              echo "The GitHub Release ${tag} is still a draft: nothing to publish."
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq '"\(.draft) \(.prerelease)"' > release.out 2> release.err; then
+            if [ "$(cat release.out)" != "false false" ]; then
+              echo "The GitHub Release ${tag} is a draft or a prerelease: nothing to publish."
               echo "publish=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
@@ -124,7 +117,23 @@ jobs:
             echo "::error::Could not ask npm whether ${name}@${version} exists."
             exit 1
           fi
-          rm -f release.out release.err npm-view.err
+
+          # npm publish moves the latest dist-tag; never move it back to an older release.
+          if latest="$(npm view "${name}" dist-tags.latest 2> npm-latest.err)"; then
+            if [ -n "${latest}" ] && ! node -e '
+              const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number));
+              const difference = a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+              process.exit(difference > 0 ? 0 : 1);
+            ' "${version}" "${latest}"; then
+              echo "::error::${name}@${version} is older than the latest version ${latest} on npm: refusing to publish it as latest."
+              exit 1
+            fi
+          elif ! grep -q "E404" npm-latest.err; then
+            cat npm-latest.err >&2
+            echo "::error::Could not read the latest version of ${name} on npm."
+            exit 1
+          fi
+          rm -f release.out release.err npm-view.err npm-latest.err
           echo "Publishing ${name}@${version} from ${tag} (${SHA})."
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
