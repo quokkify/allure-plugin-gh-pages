@@ -1,14 +1,19 @@
 name: Publish
 
-# Publishes the released version to npm through trusted publishing (OIDC): no npm token is stored.
-# Release Please creates the tag with the workflow token, and events raised by that token start no
-# workflow, so this one runs after every Release Please run and publishes only when the version in
-# package.json has a release tag and is not on npm yet. The publishing job runs no repository
-# code: it uploads the tarball that the unprivileged job built and tested.
+# Publishes a release to npm through trusted publishing (OIDC): no npm token is stored. npm binds
+# the trusted publisher to this file name, and it checks the top-level workflow, so this stays a
+# workflow of its own instead of being called from the Release workflow.
+#
+# It runs after every Release run on main and publishes the commit that run released: the merge
+# commit of a release pull request, which the Release workflow tags vX.Y.Z and turns into a GitHub
+# Release. A manual run publishes the release at the tip of main. The version comes from that tag
+# and is written into package.json and package-lock.json before packing; a version that is already
+# on npm is skipped. The publishing job runs no repository code: it uploads the tarball that the
+# unprivileged job built and tested.
 
 on:
   workflow_run:
-    workflows: ["Release Please"]
+    workflows: ["Release"]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -22,47 +27,92 @@ concurrency:
 
 jobs:
   # Builds and tests the release without any publishing right: dependency install scripts and
-  # tests run here, so this job must never hold the OIDC permission.
+  # tests run here, so this job must never hold the OIDC permission. A workflow_run run uses this
+  # file from the default branch (dev), so the released commit comes from the triggering run.
   package:
     if: >-
-      github.ref == 'refs/heads/main' &&
-      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+      (github.event_name == 'workflow_dispatch' &&
+      (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')) ||
+      (github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
     steps:
+      - name: Find the released commit
+        id: commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          if [ "${EVENT}" = "workflow_run" ]; then
+            sha="${HEAD_SHA}"
+          else
+            sha="$(gh api "repos/${GITHUB_REPOSITORY}/commits/heads/main" --jq .sha)"
+          fi
+          if ! printf '%s' "${sha}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::Could not resolve the released commit (got '${sha}')."
+            exit 1
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ steps.commit.outputs.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: Decide whether this version needs publishing
+      - name: Decide whether this release needs publishing
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.commit.outputs.sha }}
         run: |
           set -euo pipefail
-          name="$(node -p "require('./package.json').name")"
-          version="$(node -p "require('./package.json').version")"
-          tag="v${version}"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" --silent 2> tag.err; then
-            :
-          elif grep -q "HTTP 404" tag.err; then
-            echo "No release tag ${tag} yet: nothing to publish."
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          else
-            cat tag.err >&2
-            echo "::error::Could not read tag ${tag}."
+          if ! git merge-base --is-ancestor "${SHA}" origin/main; then
+            echo "::error::${SHA} is not on main: only released commits are published."
             exit 1
           fi
 
+          tags="$(git tag --points-at "${SHA}" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)"
+          if [ -z "${tags}" ]; then
+            echo "No release tag vX.Y.Z on ${SHA}: nothing to publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$(printf '%s\n' "${tags}" | wc -l)" -ne 1 ]; then
+            echo "::error::${SHA} carries more than one release tag: $(printf '%s' "${tags}" | tr '\n' ' ')"
+            exit 1
+          fi
+          tag="${tags}"
+          version="${tag#v}"
+
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" --jq .draft > release.out 2> release.err; then
+            if [ "$(cat release.out)" != "false" ]; then
+              echo "The GitHub Release ${tag} is still a draft: nothing to publish."
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          elif grep -q "HTTP 404" release.err; then
+            echo "No GitHub Release ${tag} yet: nothing to publish."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          else
+            cat release.err >&2
+            echo "::error::Could not read the GitHub Release ${tag}."
+            exit 1
+          fi
+
+          name="$(node -p "require('./package.json').name")"
           if published="$(npm view "${name}@${version}" version 2> npm-view.err)"; then
             if [ -n "${published}" ]; then
               echo "${name}@${version} is already on npm: nothing to publish."
@@ -74,19 +124,17 @@ jobs:
             echo "::error::Could not ask npm whether ${name}@${version} exists."
             exit 1
           fi
-          rm -f tag.err npm-view.err
-          echo "Publishing ${name}@${version} from ${tag}."
+          rm -f release.out release.err npm-view.err
+          echo "Publishing ${name}@${version} from ${tag} (${SHA})."
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "publish=true" >> "$GITHUB_OUTPUT"
-      - name: Check out the release tag
-        if: steps.plan.outputs.publish == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: refs/tags/${{ steps.plan.outputs.tag }}
-          persist-credentials: false
       - name: Install, test and pack
         if: steps.plan.outputs.publish == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
         run: |
           set -euo pipefail
+          npm version "${VERSION}" --no-git-tag-version --allow-same-version --ignore-scripts
           npm ci
           npm test
           mkdir -p package-out
@@ -127,9 +175,13 @@ jobs:
           name: npm-package
           path: package-out
       - name: Publish
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
         run: |
           set -euo pipefail
           # The leading ./ matters: npm reads a bare dir/file.tgz as a GitHub owner/repo shorthand.
           set -- ./package-out/*.tgz
           [ "$#" -eq 1 ] || { echo "::error::Expected one tarball, found $#"; exit 1; }
+          packed="$(tar -xOzf "$1" package/package.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          [ "${packed}" = "${VERSION}" ] || { echo "::error::The tarball holds version ${packed}, expected ${VERSION}"; exit 1; }
           npm publish "$1" --ignore-scripts
