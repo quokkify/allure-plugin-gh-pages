@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.1](https://github.com/quokkify/allure-plugin-gh-pages/compare/v0.2.0...v0.2.1) (2026-12-16)
+
+<!-- project-toolkit:release-notes v2 source=34b76b98b46bd8776a69cd241f307619b70d42be -->
+**At a glance:** 1 internal
+
+<details><summary>Internal changes (1 PR)</summary>
+
+**Maintenance**
+
+- **release:** switch to the dev to main release flow ([#8](https://github.com/quokkify/allure-plugin-gh-pages/pull/8))
+
+</details>
+
 ## [0.2.0](https://github.com/quokkify/allure-plugin-gh-pages/compare/v0.1.0...v0.2.0) (2026-12-14)
 
 <!-- project-toolkit:release-notes v2 -->
